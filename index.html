@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lector EPUB - Captura de Vocabulario</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  :root{
+    --bg:#f7f5f0; --panel:#ffffff; --border:#ddd8cc; --text:#2c2c2a; --muted:#6b6a63;
+    --accent:#3c3489; --accent-light:#eeedfe; --danger:#a32d2d;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+    background:var(--bg); color:var(--text); display:flex; height:100vh; overflow:hidden;
+  }
+  #sidebar{
+    width:280px; min-width:280px; background:var(--panel); border-right:1px solid var(--border);
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  #sidebar h2{font-size:14px; margin:0; padding:14px 16px; border-bottom:1px solid var(--border);}
+  #fileArea{padding:14px 16px; border-bottom:1px solid var(--border);}
+  #fileArea input{width:100%; font-size:12px;}
+  #chapterList{flex:1; overflow-y:auto; padding:8px;}
+  .chapItem{
+    padding:8px 10px; font-size:13px; border-radius:6px; cursor:pointer; color:var(--muted);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .chapItem:hover{background:var(--accent-light);}
+  .chapItem.active{background:var(--accent-light); color:var(--accent); font-weight:600;}
+
+  #deckPanel{border-top:1px solid var(--border); max-height:38%; display:flex; flex-direction:column;}
+  #deckPanel h3{font-size:13px; margin:0; padding:10px 16px 4px;}
+  #deckCount{color:var(--muted); font-weight:400;}
+  #deckList{flex:1; overflow-y:auto; padding:0 12px 8px;}
+  .deckItem{
+    font-size:12px; border-bottom:1px solid var(--border); padding:6px 0; display:flex; justify-content:space-between; gap:6px;
+  }
+  .deckItem .txt{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .deckItem button{border:none; background:none; color:var(--danger); cursor:pointer; font-size:14px;}
+  #deckActions{display:flex; gap:6px; padding:8px 12px;}
+  #deckActions button{flex:1; font-size:12px; padding:6px; border-radius:6px; border:1px solid var(--border); background:var(--panel); cursor:pointer;}
+  #deckActions button:hover{background:var(--accent-light);}
+
+  #main{flex:1; display:flex; flex-direction:column; overflow:hidden;}
+  #toolbar{
+    padding:10px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center;
+    gap:12px; background:var(--panel);
+  }
+  #toolbar button{padding:6px 12px; border-radius:6px; border:1px solid var(--border); background:var(--panel); cursor:pointer; font-size:13px;}
+  #toolbar button:hover{background:var(--accent-light);}
+  #chapTitle{font-size:13px; color:var(--muted); flex:1; text-align:center;}
+  #captureBar{
+    position:fixed; top:0; left:280px; right:0; display:none; background:var(--accent); color:#fff; padding:8px 14px;
+    font-size:13px; align-items:center; justify-content:space-between; z-index:50; box-shadow:0 2px 8px rgba(0,0,0,0.15);
+  }
+  #captureBar button{background:#fff; color:var(--accent); border:none; padding:5px 12px; border-radius:6px; cursor:pointer; font-size:12px; font-weight:600;}
+  #reader{
+    flex:1; overflow-y:auto; padding:40px 60px; max-width:760px; margin:0 auto; width:100%;
+    line-height:1.8; font-size:17px;
+  }
+  #reader::selection{background:#ffe08a;}
+  #placeholder{color:var(--muted); text-align:center; margin-top:80px; font-size:14px;}
+  #reader img{display:none;}
+  #dictPopup{
+    position:fixed; background:#1f1b3d; color:#fff; padding:10px 14px; border-radius:8px; font-size:13px;
+    z-index:60; max-width:260px; box-shadow:0 4px 14px rgba(0,0,0,0.25); display:none;
+  }
+  #dictPopup .word{font-weight:700; margin-bottom:3px;}
+  #dictPopup .meaning{color:#e5e2ff;}
+  #dictPopup .hint{font-size:11px; color:#a9a3d8; margin-top:6px;}
+
+  #sidebarToggle{display:none;}
+
+  @media (max-width: 768px){
+    body{overflow:hidden;}
+    #sidebar{
+      position:fixed; top:0; left:0; height:100%; z-index:100; width:82vw; max-width:320px;
+      transform:translateX(-100%); transition:transform 0.25s ease; box-shadow:2px 0 12px rgba(0,0,0,0.2);
+    }
+    #sidebar.open{transform:translateX(0);}
+    #sidebarOverlay{
+      display:none; position:fixed; inset:0; background:rgba(0,0,0,0.35); z-index:90;
+    }
+    #sidebarOverlay.show{display:block;}
+    #sidebarToggle{
+      display:inline-block; font-size:18px; padding:4px 10px;
+    }
+    #reader{padding:20px 18px; font-size:16px;}
+    #toolbar{padding:8px 10px; gap:6px;}
+    #chapTitle{font-size:11px;}
+    #captureBar{left:0 !important;}
+    #captureBar button{padding:8px 14px;}
+  }
+</style>
+</head>
+<body>
+
+<div id="sidebar">
+  <h2>Harry Potter EPUB</h2>
+  <div id="fileArea">
+    <input type="file" id="fileInput" accept=".epub">
+  </div>
+  <div id="chapterList"></div>
+  <div id="deckPanel">
+    <h3>Frases capturadas <span id="deckCount">(0)</span></h3>
+    <div id="deckList"></div>
+    <div id="deckActions">
+      <button id="copyBtn">Copiar para chat</button>
+      <button id="exportBtn">Descargar .txt</button>
+    </div>
+  </div>
+</div>
+
+<div id="main">
+  <div id="captureBar">
+    <span id="capturePreview"></span>
+    <span style="display:flex; gap:6px;">
+      <button id="defineBtn" style="display:none;">Definir</button>
+      <button id="captureBtn">Capturar frase</button>
+    </span>
+  </div>
+  <div id="toolbar">
+    <button id="sidebarToggle">&#9776;</button>
+    <button id="prevBtn">&larr; Anterior</button>
+    <span id="chapTitle">Carga un archivo .epub para empezar</span>
+    <button id="nextBtn">Siguiente &rarr;</button>
+  </div>
+  <div id="sidebarOverlay"></div>
+  <div id="reader"><div id="placeholder">Selecciona tu archivo .epub en el panel izquierdo. Mientras lees, marca cualquier frase con el mouse para capturarla.</div></div>
+</div>
+
+<div id="dictPopup"></div>
+
+<script>
+const STORAGE_DECK = 'hp_vocab_deck_v1';
+const STORAGE_POS = 'hp_vocab_lastchapter_v1';
+
+let chapters = []; // {title, html}
+let currentChapter = 0;
+let deck = JSON.parse(localStorage.getItem(STORAGE_DECK) || '[]');
+let pendingSelection = null;
+let pendingContext = '';
+
+const el = id => document.getElementById(id);
+
+function renderDeck(){
+  el('deckCount').textContent = '(' + deck.length + ')';
+  const list = el('deckList');
+  if(deck.length === 0){
+    list.innerHTML = '<div style="font-size:12px; color:var(--muted); padding:6px 0;">Vacio por ahora.</div>';
+    return;
+  }
+  list.innerHTML = deck.slice().reverse().map((d, ri) => {
+    const idx = deck.length - 1 - ri;
+    return '<div class="deckItem"><span class="txt" title="'+escapeAttr(d.context||d.phrase)+'">'+escapeHtml(d.phrase)+'</span><button data-idx="'+idx+'" class="rmBtn">&times;</button></div>';
+  }).join('');
+  list.querySelectorAll('.rmBtn').forEach(b=>{
+    b.addEventListener('click', ()=>{
+      deck.splice(parseInt(b.dataset.idx,10),1);
+      persistDeck();
+      renderDeck();
+    });
+  });
+}
+
+function persistDeck(){
+  localStorage.setItem(STORAGE_DECK, JSON.stringify(deck));
+}
+
+function escapeHtml(s){ return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function escapeAttr(s){ return escapeHtml(s).replace(/"/g,'&quot;'); }
+
+// --- EPUB parsing ---
+el('fileInput').addEventListener('change', async (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  el('chapTitle').textContent = 'Cargando epub...';
+  try{
+    const zip = await JSZip.loadAsync(file);
+    const containerXml = await zip.file('META-INF/container.xml').async('string');
+    const containerDoc = new DOMParser().parseFromString(containerXml, 'application/xml');
+    const rootfilePath = containerDoc.querySelector('rootfile').getAttribute('full-path');
+    const baseDir = rootfilePath.includes('/') ? rootfilePath.substring(0, rootfilePath.lastIndexOf('/')+1) : '';
+
+    const opfXml = await zip.file(rootfilePath).async('string');
+    const opfDoc = new DOMParser().parseFromString(opfXml, 'application/xml');
+
+    const manifest = {};
+    opfDoc.querySelectorAll('manifest > item').forEach(item=>{
+      manifest[item.getAttribute('id')] = item.getAttribute('href');
+    });
+
+    const spineIds = Array.from(opfDoc.querySelectorAll('spine > itemref')).map(i=>i.getAttribute('idref'));
+
+    chapters = [];
+    for(const id of spineIds){
+      const href = manifest[id];
+      if(!href) continue;
+      const fullPath = baseDir + href;
+      const zf = zip.file(fullPath) || zip.file(decodeURIComponent(fullPath));
+      if(!zf) continue;
+      const xhtml = await zf.async('string');
+      const doc = new DOMParser().parseFromString(xhtml, 'application/xhtml+xml');
+      let body = doc.querySelector('body');
+      if(!body || doc.querySelector('parsererror')){
+        const doc2 = new DOMParser().parseFromString(xhtml, 'text/html');
+        body = doc2.querySelector('body');
+      }
+      if(!body) continue;
+      body.querySelectorAll('script,style,img,svg').forEach(n=>n.remove());
+      const titleEl = body.querySelector('h1,h2,h3');
+      const title = titleEl ? titleEl.textContent.trim() : ('Capitulo ' + (chapters.length+1));
+      chapters.push({ title: title, html: body.innerHTML });
+    }
+
+    if(chapters.length === 0){
+      el('chapTitle').textContent = 'No se encontraron capitulos en el epub.';
+      return;
+    }
+
+    renderChapterList();
+    const savedPos = parseInt(localStorage.getItem(STORAGE_POS) || '0', 10);
+    goToChapter(isNaN(savedPos) ? 0 : Math.min(savedPos, chapters.length-1));
+  }catch(err){
+    console.error(err);
+    el('chapTitle').textContent = 'Error al leer el epub: ' + err.message;
+  }
+});
+
+function renderChapterList(){
+  el('chapterList').innerHTML = chapters.map((c,i)=>
+    '<div class="chapItem" data-idx="'+i+'">'+escapeHtml(c.title)+'</div>'
+  ).join('');
+  el('chapterList').querySelectorAll('.chapItem').forEach(item=>{
+    item.addEventListener('click', ()=> goToChapter(parseInt(item.dataset.idx,10)));
+  });
+}
+
+function goToChapter(idx){
+  if(idx < 0 || idx >= chapters.length) return;
+  currentChapter = idx;
+  el('reader').innerHTML = chapters[idx].html;
+  el('chapTitle').textContent = chapters[idx].title + '  (' + (idx+1) + '/' + chapters.length + ')';
+  document.querySelectorAll('.chapItem').forEach((n,i)=> n.classList.toggle('active', i===idx));
+  localStorage.setItem(STORAGE_POS, String(idx));
+  el('reader').scrollTop = 0;
+  hideCaptureBar();
+}
+
+el('prevBtn').addEventListener('click', ()=> goToChapter(currentChapter-1));
+el('nextBtn').addEventListener('click', ()=> goToChapter(currentChapter+1));
+
+// --- Selection capture ---
+function hideCaptureBar(){
+  el('captureBar').style.display = 'none';
+  pendingSelection = null;
+  pendingContext = '';
+}
+
+document.addEventListener('selectionchange', ()=>{
+  const sel = window.getSelection();
+  const text = sel.toString().trim();
+  if(text && el('reader').contains(sel.anchorNode)){
+    pendingSelection = text;
+    let node = sel.anchorNode;
+    while(node && node.nodeType !== 1) node = node.parentNode;
+    const block = node ? node.closest('p, li, blockquote, div') : null;
+    pendingContext = block ? block.textContent.trim() : text;
+    el('capturePreview').textContent = text.length > 90 ? text.slice(0,90)+'...' : text;
+    const isSingleWord = /^[a-zA-Z'-]+$/.test(text);
+    el('defineBtn').style.display = isSingleWord ? 'inline-block' : 'none';
+    el('captureBtn').textContent = isSingleWord ? 'Capturar' : 'Capturar frase';
+    el('captureBar').style.display = 'flex';
+  } else if(!text){
+    hideCaptureBar();
+  }
+});
+
+el('captureBtn').addEventListener('click', ()=>{
+  if(!pendingSelection) return;
+  deck.push({ phrase: pendingSelection, context: pendingContext, chapter: chapters[currentChapter] ? chapters[currentChapter].title : '' });
+  persistDeck();
+  renderDeck();
+  hideCaptureBar();
+  window.getSelection().removeAllRanges();
+});
+
+// --- Export ---
+el('copyBtn').addEventListener('click', async ()=>{
+  if(deck.length===0) return;
+  const text = 'Procesa este lote para Anki (traduccion con contexto de Harry Potter and the Goblet of Fire):\\n\\n' +
+    deck.map((d,i)=> (i+1)+'. Frase: "'+d.phrase+'"' + (d.context && d.context !== d.phrase ? '\\n   Contexto: "'+d.context+'"' : '') + (d.chapter ? '  ['+d.chapter+']' : '')).join('\\n\\n');
+  try{
+    await navigator.clipboard.writeText(text);
+    el('copyBtn').textContent = 'Copiado!';
+    setTimeout(()=> el('copyBtn').textContent = 'Copiar para chat', 1500);
+  }catch(e){
+    alert('No se pudo copiar automaticamente. Selecciona y copia manualmente:\\n\\n'+text);
+  }
+});
+
+el('exportBtn').addEventListener('click', ()=>{
+  if(deck.length===0) return;
+  const text = deck.map(d=> d.phrase + '\\t' + (d.context||'') + (d.chapter ? '\\t['+d.chapter+']' : '')).join('\\n');
+  const blob = new Blob([text], {type:'text/plain'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'frases_capturadas.txt'; a.click();
+  URL.revokeObjectURL(url);
+});
+
+el('defineBtn').addEventListener('click', async ()=>{
+  if(!pendingSelection) return;
+  const word = pendingSelection;
+  const popup = el('dictPopup');
+  const barRect = el('captureBar').getBoundingClientRect();
+  popup.style.left = Math.max(10, Math.min(barRect.left, window.innerWidth - 280)) + 'px';
+  popup.style.top = (barRect.bottom + 8) + 'px';
+  popup.innerHTML = '<div class="word">'+escapeHtml(word)+'</div><div class="meaning">Buscando...</div>';
+  popup.style.display = 'block';
+  try{
+    const res = await fetch('https://api.mymemory.translated.net/get?q='+encodeURIComponent(word)+'&langpair=en|es');
+    const data = await res.json();
+    const meaning = data && data.responseData ? data.responseData.translatedText : null;
+    popup.innerHTML = '<div class="word">'+escapeHtml(word)+'</div><div class="meaning">'+escapeHtml(meaning || 'Sin resultado')+'</div><div class="hint">Toca fuera para cerrar</div>';
+  }catch(err){
+    popup.innerHTML = '<div class="word">'+escapeHtml(word)+'</div><div class="meaning">Necesitas conexion a internet para el diccionario.</div>';
+  }
+});
+
+// --- Sidebar toggle (movil) ---
+el('sidebarToggle').addEventListener('click', ()=>{
+  el('sidebar').classList.add('open');
+  el('sidebarOverlay').classList.add('show');
+});
+el('sidebarOverlay').addEventListener('click', ()=>{
+  el('sidebar').classList.remove('open');
+  el('sidebarOverlay').classList.remove('show');
+});
+document.querySelectorAll('.chapItem, #chapterList').forEach(()=>{});
+el('chapterList').addEventListener('click', ()=>{
+  el('sidebar').classList.remove('open');
+  el('sidebarOverlay').classList.remove('show');
+});
+el('reader').addEventListener('dblclick', async (e)=>{
+  const word = (window.getSelection().toString() || '').trim().replace(/[^a-zA-Z'-]/g,'');
+  if(!word) return;
+  const popup = el('dictPopup');
+  popup.style.left = Math.min(e.clientX, window.innerWidth - 280) + 'px';
+  popup.style.top = (e.clientY + 16) + 'px';
+  popup.innerHTML = '<div class="word">'+escapeHtml(word)+'</div><div class="meaning">Buscando...</div>';
+  popup.style.display = 'block';
+  try{
+    const res = await fetch('https://api.mymemory.translated.net/get?q='+encodeURIComponent(word)+'&langpair=en|es');
+    const data = await res.json();
+    const meaning = data && data.responseData ? data.responseData.translatedText : null;
+    popup.innerHTML = '<div class="word">'+escapeHtml(word)+'</div><div class="meaning">'+escapeHtml(meaning || 'Sin resultado')+'</div><div class="hint">Doble clic en otra palabra para buscar, o clic fuera para cerrar</div>';
+  }catch(err){
+    popup.innerHTML = '<div class="word">'+escapeHtml(word)+'</div><div class="meaning">Necesitas conexion a internet para el diccionario.</div>';
+  }
+});
+
+document.addEventListener('click', (e)=>{
+  const popup = el('dictPopup');
+  if(popup.style.display === 'block' && e.detail !== 2 && !popup.contains(e.target)){
+    popup.style.display = 'none';
+  }
+});
+
+renderDeck();
+</script>
+</body>
+</html>
