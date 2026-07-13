@@ -101,6 +101,7 @@
   <h2>Harry Potter EPUB</h2>
   <div id="fileArea">
     <input type="file" id="fileInput" accept=".epub">
+    <div id="savedBookInfo" style="display:none; font-size:11px; color:var(--muted); margin-top:6px;"></div>
   </div>
   <div id="chapterList"></div>
   <div id="deckPanel">
@@ -172,13 +173,49 @@ function persistDeck(){
 function escapeHtml(s){ return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function escapeAttr(s){ return escapeHtml(s).replace(/"/g,'&quot;'); }
 
+// --- Almacenamiento local del epub (IndexedDB, persiste por dispositivo) ---
+function openBookDB(){
+  return new Promise((resolve, reject)=>{
+    const req = indexedDB.open('hp_reader_db', 1);
+    req.onupgradeneeded = ()=> req.result.createObjectStore('files');
+    req.onsuccess = ()=> resolve(req.result);
+    req.onerror = ()=> reject(req.error);
+  });
+}
+async function saveEpubToDB(arrayBuffer, filename){
+  try{
+    const db = await openBookDB();
+    await new Promise((resolve,reject)=>{
+      const tx = db.transaction('files','readwrite');
+      tx.objectStore('files').put({data:arrayBuffer, name:filename}, 'currentEpub');
+      tx.oncomplete = resolve; tx.onerror = ()=>reject(tx.error);
+    });
+  }catch(e){ console.error('No se pudo guardar el epub localmente', e); }
+}
+async function loadEpubFromDB(){
+  try{
+    const db = await openBookDB();
+    return await new Promise((resolve,reject)=>{
+      const tx = db.transaction('files','readonly');
+      const req = tx.objectStore('files').get('currentEpub');
+      req.onsuccess = ()=> resolve(req.result || null);
+      req.onerror = ()=> reject(req.error);
+    });
+  }catch(e){ return null; }
+}
+async function clearEpubFromDB(){
+  try{
+    const db = await openBookDB();
+    const tx = db.transaction('files','readwrite');
+    tx.objectStore('files').delete('currentEpub');
+  }catch(e){}
+}
+
 // --- EPUB parsing ---
-el('fileInput').addEventListener('change', async (e)=>{
-  const file = e.target.files[0];
-  if(!file) return;
+async function parseAndLoadEpub(arrayBuffer, filename, keepChapter){
   el('chapTitle').textContent = 'Cargando epub...';
   try{
-    const zip = await JSZip.loadAsync(file);
+    const zip = await JSZip.loadAsync(arrayBuffer);
     const containerXml = await zip.file('META-INF/container.xml').async('string');
     const containerDoc = new DOMParser().parseFromString(containerXml, 'application/xml');
     const rootfilePath = containerDoc.querySelector('rootfile').getAttribute('full-path');
@@ -221,13 +258,36 @@ el('fileInput').addEventListener('change', async (e)=>{
     }
 
     renderChapterList();
-    const savedPos = parseInt(localStorage.getItem(STORAGE_POS) || '0', 10);
-    goToChapter(isNaN(savedPos) ? 0 : Math.min(savedPos, chapters.length-1));
+    el('savedBookInfo').style.display = 'block';
+    el('savedBookInfo').textContent = filename + ' (guardado en este dispositivo)';
+    let startChapter = 0;
+    if(keepChapter){
+      const savedPos = parseInt(localStorage.getItem(STORAGE_POS) || '0', 10);
+      startChapter = isNaN(savedPos) ? 0 : Math.min(savedPos, chapters.length-1);
+    }
+    goToChapter(startChapter);
   }catch(err){
     console.error(err);
     el('chapTitle').textContent = 'Error al leer el epub: ' + err.message;
   }
+}
+
+el('fileInput').addEventListener('change', async (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const arrayBuffer = await file.arrayBuffer();
+  localStorage.removeItem(STORAGE_POS);
+  await parseAndLoadEpub(arrayBuffer, file.name, false);
+  saveEpubToDB(arrayBuffer, file.name);
 });
+
+// Al abrir la pagina, intenta recuperar el ultimo libro guardado en este dispositivo
+(async ()=>{
+  const saved = await loadEpubFromDB();
+  if(saved && saved.data){
+    await parseAndLoadEpub(saved.data, saved.name, true);
+  }
+})();
 
 function renderChapterList(){
   el('chapterList').innerHTML = chapters.map((c,i)=>
